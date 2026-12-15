@@ -89,30 +89,39 @@ func main() {
 		}
 		defer conn.Close()
 
-		// list all domains
-		domains, err := conn.ListAllDomains(libvirt.CONNECT_LIST_DOMAINS_ACTIVE)
-		if err != nil {
-			log.WithError(err).Error("failed to list domains")
-			return
-		}
-
-		for _, domain := range domains {
-			response, err := domain.QemuMonitorCommand(`{"execute": "display-reload", "arguments":{"type": "vnc", "tls-certs": true}}`, libvirt.DOMAIN_QEMU_MONITOR_COMMAND_DEFAULT)
-			if err != nil {
-				log.WithError(err).Error("failed to reload tls configuration for vnc")
-				continue
-			}
-
-			if err := validateQMPResponse(response); err != nil {
-				log.WithError(err).WithField("response", response).Error("failed to reload tls configuration for vnc")
-				continue
-			}
-
-			log.WithField("response", response).Info("reloaded tls configuration for vnc")
-		}
+		reloadVNC(conn, func(domain *libvirt.Domain) (string, error) {
+			return domain.QemuMonitorCommand(`{"execute": "display-reload", "arguments":{"type": "vnc", "tls-certs": true}}`, libvirt.DOMAIN_QEMU_MONITOR_COMMAND_DEFAULT)
+		})
 	}))
 
 	<-ctx.Done()
+}
+
+func reloadVNC(conn *libvirt.Connect, reload func(*libvirt.Domain) (string, error)) {
+	domains, err := conn.ListAllDomains(libvirt.CONNECT_LIST_DOMAINS_ACTIVE)
+	if err != nil {
+		log.WithError(err).Error("failed to list domains")
+		return
+	}
+
+	for i := range domains {
+		response, err := reload(&domains[i])
+		// Each domain holds a connection reference, even when QMP fails.
+		if freeErr := domains[i].Free(); freeErr != nil {
+			log.WithError(freeErr).Error("failed to free domain after vnc reload")
+		}
+		if err != nil {
+			log.WithError(err).Error("failed to reload tls configuration for vnc")
+			continue
+		}
+
+		if err := validateQMPResponse(response); err != nil {
+			log.WithError(err).WithField("response", response).Error("failed to reload tls configuration for vnc")
+			continue
+		}
+
+		log.WithField("response", response).Info("reloaded tls configuration for vnc")
+	}
 }
 
 func createCertificateSpec(ctx context.Context, name string, issuer *template.IssuerInfo, opts ...tls.Option) {
